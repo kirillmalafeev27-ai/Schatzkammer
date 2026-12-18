@@ -168,12 +168,12 @@ function configuration() {
       environment.AITUNNEL_MODELS ??
       environment.AI_MODEL ??
       environment.AITUNNEL_MODEL ??
-      'gpt-5.4')
+      'gpt-6-luna')
     : (environment.AI_MODELS ??
       environment.OPENAI_MODELS ??
       environment.AI_MODEL ??
       environment.OPENAI_MODEL ??
-      'gpt-5.4');
+      'gpt-6-luna');
   const models = String(rawModels)
     .split(',')
     .map((model) => compactText(model, 100))

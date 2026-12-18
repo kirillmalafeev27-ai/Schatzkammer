@@ -10,7 +10,7 @@ import {
 
 export { localRecallEvaluation, normalizeRecallAnswer, type RecallEvaluationResult };
 
-const DEFAULT_MODEL = 'gpt-5.4';
+const DEFAULT_MODEL = 'gpt-6-luna';
 const DEFAULT_TIMEOUT_MS = 8_000;
 const MAX_RESPONSE_CHARACTERS = 64_000;
 
