@@ -86,7 +86,7 @@ describe('генерация — модуль «Шахты» (quiz-generation.cj
     vi.unstubAllGlobals();
   });
 
-  it('один вызов модели: короткий запрос «Шахты», 10 заданий, gpt-5.4', async () => {
+  it('один вызов модели: короткий запрос «Шахты», 10 заданий, gpt-6-luna', async () => {
     const api = createApiHandler();
     const response = (await api(
       post('/api/generate-questions', {
@@ -112,7 +112,7 @@ describe('генерация — модуль «Шахты» (quiz-generation.cj
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('https://ai.test/v1/chat/completions');
     const sent = JSON.parse(init.body as string);
-    expect(sent).toMatchObject({ model: 'gpt-5.4', max_tokens: 8192 });
+    expect(sent).toMatchObject({ model: 'gpt-6-luna', max_tokens: 8192 });
     expect(sent.messages).toHaveLength(1);
     const prompt: string = sent.messages[0].content;
     expect(prompt).toMatch(/Erstelle genau 10 deutsche Grammatikuebungen/);

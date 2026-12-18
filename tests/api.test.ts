@@ -28,7 +28,7 @@ describe('API: генератор «Шахты» и проверка свобо�
     const response = (await api(new Request('http://localhost/api/quiz/status')))!;
     expect(response.status).toBe(200);
     const status = await response.json();
-    expect(status).toMatchObject({ ok: true, generationConfigured: false, models: ['gpt-5.4'] });
+    expect(status).toMatchObject({ ok: true, generationConfigured: false, models: ['gpt-6-luna'] });
     expect(JSON.stringify(status)).not.toMatch(/key/i);
     expect((await api(new Request('http://localhost/api/quiz/status', { method: 'HEAD' })))!.status).toBe(
       200,
