@@ -22,7 +22,8 @@ export const POOL_RULES = {
   recentLimit: 80,
   serverExcludeLimit: 60,
   retryDelayMs: 12_000,
-  requestTimeoutMs: 46_000,
+  // Сервер ждёт модель до 90 с; оборвать раньше — выбросить уже оплаченный пакет.
+  requestTimeoutMs: 100_000,
 } as const;
 
 export interface GenerateRequest {

@@ -11,7 +11,8 @@ import {
 export { localRecallEvaluation, normalizeRecallAnswer, type RecallEvaluationResult };
 
 const DEFAULT_MODEL = 'gpt-6-luna';
-const DEFAULT_TIMEOUT_MS = 8_000;
+// Первая попытка получает всё время: таймаут — оплаченный вызов, второй стоил бы столько же.
+const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_RESPONSE_CHARACTERS = 64_000;
 
 let activeSemanticRequests = 0;
@@ -122,6 +123,12 @@ function configuration() {
       30_000,
     ),
     concurrency: boundedInteger(environment.RECALL_EVALUATION_CONCURRENCY, 6, 1, 20),
+    reasoningEffort: (() => {
+      const effort = String(environment.AI_REASONING_EFFORT ?? 'low')
+        .trim()
+        .toLowerCase();
+      return effort && effort !== 'off' ? effort : null;
+    })(),
   };
 }
 
@@ -218,13 +225,19 @@ function buildMessages(payload: RecallPayload) {
   ];
 }
 
+// 'refused' — API отказал с HTTP-статусом (не тарифицируется), можно пробовать дальше;
+// 'paid' — модель ответила или не успела, вызов оплачен, дальше не пробуем.
+type SemanticFailure = 'refused' | 'paid';
+
 async function requestSemanticEvaluation(
   payload: RecallPayload,
   model: string,
   useStructuredOutput: boolean,
   timeoutMs: number,
   config: ReturnType<typeof configuration>,
-) {
+  effort: string | null = config.reasoningEffort,
+  temperature: number | null = 0,
+): Promise<RecallEvaluationResult | SemanticFailure> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -236,16 +249,19 @@ async function requestSemanticEvaluation(
       },
       body: JSON.stringify({
         model,
-        max_tokens: 350,
-        temperature: 0,
+        // Рассуждение (даже reasoning_effort=low) тратит часть лимита: при 350 токенах
+        // gpt-5/gpt-6 отвечали пустым текстом, и вызов уходил впустую.
+        max_tokens: 1200,
+        ...(temperature === null ? {} : { temperature }),
+        ...(effort ? { reasoning_effort: effort } : {}),
         messages: buildMessages(payload),
         ...(useStructuredOutput ? { response_format: { type: 'json_object' } } : {}),
       }),
       signal: controller.signal,
     });
     const advertisedLength = Number(response.headers.get('content-length') ?? 0);
-    if (Number.isFinite(advertisedLength) && advertisedLength > MAX_RESPONSE_CHARACTERS) return null;
-    if (!response.body) return null;
+    if (Number.isFinite(advertisedLength) && advertisedLength > MAX_RESPONSE_CHARACTERS) return 'paid';
+    if (!response.body) return 'paid';
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let size = 0;
@@ -256,23 +272,49 @@ async function requestSemanticEvaluation(
       size += value.byteLength;
       if (size > MAX_RESPONSE_CHARACTERS) {
         await reader.cancel();
-        return null;
+        return 'paid';
       }
       body += decoder.decode(value, { stream: true });
     }
     body += decoder.decode();
-    if (!response.ok) return null;
+    if (!response.ok) {
+      clearTimeout(timeout);
+      const remaining = timeoutMs - 50;
+      if (response.status === 400 && effort && /reasoning/iu.test(body)) {
+        return requestSemanticEvaluation(
+          payload,
+          model,
+          useStructuredOutput,
+          remaining,
+          config,
+          null,
+          temperature,
+        );
+      }
+      if (response.status === 400 && temperature !== null && /temperature/iu.test(body)) {
+        return requestSemanticEvaluation(
+          payload,
+          model,
+          useStructuredOutput,
+          remaining,
+          config,
+          effort,
+          null,
+        );
+      }
+      return 'refused';
+    }
 
     let envelope: unknown;
     try {
       envelope = JSON.parse(body);
     } catch {
-      return null;
+      return 'paid';
     }
     const content = responseContent(envelope);
-    return content ? validatedSemanticResult(content, payload.expectedAnswer) : null;
+    return (content && validatedSemanticResult(content, payload.expectedAnswer)) || 'paid';
   } catch {
-    return null;
+    return 'paid';
   } finally {
     clearTimeout(timeout);
   }
@@ -294,19 +336,18 @@ export async function evaluateRecallAnswer(input: unknown): Promise<RecallEvalua
       { model, structured: true },
       { model, structured: false },
     ]);
-    for (const [index, attempt] of attempts.entries()) {
+    for (const attempt of attempts) {
       const remaining = deadline - Date.now();
       if (remaining < 100) break;
-      const attemptsLeft = attempts.length - index;
-      const attemptTimeout = Math.max(100, Math.floor(remaining / attemptsLeft));
       const result = await requestSemanticEvaluation(
         payload,
         attempt.model,
         attempt.structured,
-        attemptTimeout,
+        remaining,
         config,
       );
-      if (result) return result;
+      if (result === 'paid') break;
+      if (result !== 'refused') return result;
     }
     return exact;
   } finally {
