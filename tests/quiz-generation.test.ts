@@ -209,6 +209,32 @@ describe('генерация — модуль «Шахты» (quiz-generation.cj
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+  it('reasoning_effort=low; нечитаемый ответ — 502 с началом ответа, следующая модель не вызывается', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const api = createApiHandler();
+    const ask = () =>
+      api(
+        post('/api/generate-questions', {
+          level: 'B1',
+          grammarTopic: 'Dativ',
+          isWortstellung: false,
+          count: 10,
+        }),
+      );
+
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ choices: [{ message: { content: 'Entschuldigung, nein.' } }] }),
+    );
+    const failed = (await ask())!;
+    expect(failed.status).toBe(502);
+    expect((await failed.json()).detail).toMatch(/Entschuldigung/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body as string).reasoning_effort).toBe('low');
+
+    // Удачный пакет сбрасывает счёт неудач: пауза наступает только после трёх подряд.
+    expect((await ask())!.status).toBe(200);
+    warn.mockRestore();
+  });
 });
 
 describe('клиент: запросы и задания как у QuizBankProvider «Шахты»', () => {
