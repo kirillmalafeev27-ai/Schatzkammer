@@ -82,3 +82,52 @@ describe('проверка свободного ответа', () => {
     });
   });
 });
+
+describe('проверка свободного ответа: лишние платные вызовы', () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+  const empty = () => Response.json({ choices: [{ message: { content: '' }, finish_reason: 'length' }] });
+
+  beforeEach(() => {
+    vi.stubEnv('AITUNNEL_API_KEY', 'test-key');
+    vi.stubEnv('AI_BASE_URL', 'https://ai.test/v1');
+    vi.stubEnv('AI_MODELS', 'model-a,model-b');
+    fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it('reasoning_effort=low и запас токенов; пустой ответ — без второй попытки', async () => {
+    const recall = await load();
+    fetchMock.mockResolvedValue(empty());
+    const result = await recall.evaluateRecallAnswer({
+      userAnswer: 'Ich fahre morgen.',
+      expectedAnswer: 'Morgen fahre ich.',
+    });
+    expect(result).toMatchObject({ correct: false, evaluator: 'local' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const sent = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(sent.reasoning_effort).toBe('low');
+    expect(sent.max_tokens).toBeGreaterThanOrEqual(1000);
+  });
+
+  it('HTTP-отказ — следующая попытка; отказ из-за reasoning_effort — та же модель без поля', async () => {
+    const recall = await load();
+    fetchMock
+      .mockResolvedValueOnce(new Response('Unsupported parameter: reasoning_effort', { status: 400 }))
+      .mockResolvedValueOnce(new Response('response_format is not supported', { status: 400 }))
+      .mockResolvedValueOnce(empty());
+    await recall.evaluateRecallAnswer({
+      userAnswer: 'Ich fahre morgen.',
+      expectedAnswer: 'Morgen fahre ich.',
+    });
+    const bodies = fetchMock.mock.calls.map((call) => JSON.parse(call[1].body));
+    expect(bodies.map((b) => [b.model, Boolean(b.response_format), b.reasoning_effort ?? null])).toEqual([
+      ['model-a', true, 'low'],
+      ['model-a', true, null],
+      ['model-a', false, 'low'],
+    ]);
+  });
+});

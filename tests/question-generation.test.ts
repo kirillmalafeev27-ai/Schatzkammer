@@ -238,3 +238,91 @@ describe('генерация пакетов (сервер: форматы happy-
     expect(fetchMock.mock.calls.length).toBe(calls);
   });
 });
+
+// Всё, что ниже, стоит денег: AI Tunnel тарифицирует каждый принятый запрос, даже оборванный.
+describe('генерация: лишние платные вызовы', () => {
+  const spec = { ...base, grammarTopic: 'Dativ' };
+  const reply = (content: string, finish = 'stop') =>
+    Response.json({ choices: [{ message: { content }, finish_reason: finish }] });
+
+  beforeEach(() => {
+    vi.stubEnv('AITUNNEL_API_KEY', 'test-key');
+    vi.stubEnv('AI_BASE_URL', 'https://ai.test/v1');
+    vi.stubEnv('AI_MODELS', 'model-a,model-b');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('reasoning_effort=low в запросе; на отказ 400 — повтор той же моделью без поля', async () => {
+    const gen = await load();
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response('{"error":"Unsupported parameter: reasoning_effort"}', { status: 400 }),
+      )
+      .mockResolvedValueOnce(new Response('{"error":"Unsupported value: temperature"}', { status: 400 }))
+      .mockResolvedValueOnce(upstream([gap(1), gap(2), gap(3), gap(4)]));
+    expect(await gen.generateQuestions(spec)).toHaveLength(4);
+    const bodies = fetchMock.mock.calls.map((call) => JSON.parse(call[1].body as string));
+    expect(bodies.map((body) => body.model)).toEqual(['model-a', 'model-a', 'model-a']);
+    expect(bodies[0].reasoning_effort).toBe('low');
+    expect(bodies[1].reasoning_effort).toBeUndefined();
+    expect(bodies[2].temperature).toBeUndefined();
+  });
+
+  it('мгновенный HTTP-отказ — следующий вариант; пустой ответ и таймаут — стоп', async () => {
+    let gen = await load();
+    fetchMock
+      .mockResolvedValueOnce(new Response('no such model', { status: 404 }))
+      .mockResolvedValueOnce(upstream([gap(1), gap(2), gap(3), gap(4)]));
+    expect(await gen.generateQuestions(spec)).toHaveLength(4);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    gen = await load();
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValue(reply('', 'length'));
+    expect(await gen.generateQuestions(spec)).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    vi.stubEnv('QUESTION_GENERATION_TIMEOUT_MS', '3000');
+    gen = await load();
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(
+      (_url: string, init: RequestInit) =>
+        new Promise((_, reject) =>
+          init.signal!.addEventListener('abort', () => reject(new Error('aborted'))),
+        ),
+    );
+    vi.useFakeTimers();
+    const pending = gen.generateQuestions(spec);
+    await vi.advanceTimersByTimeAsync(3100);
+    vi.useRealTimers();
+    expect(await pending).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('неполный пакет идёт в игру и не добирается вторым вызовом', async () => {
+    const gen = await load();
+    fetchMock.mockResolvedValue(upstream([gap(1), gap(2)]));
+    expect(await gen.generateQuestions(spec)).toHaveLength(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('нечитаемый ответ в журнале; после 3 платных неудач подряд — пауза без вызовов', async () => {
+    const gen = await load();
+    fetchMock.mockResolvedValue(reply('Entschuldigung, das kann ich nicht.'));
+    for (const exclude of [['a'], ['b'], ['c']]) {
+      expect(await gen.generateQuestions({ ...spec, exclude })).toEqual([]);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(console.warn).mock.calls.flat().join('\n')).toMatch(/Entschuldigung/u);
+    expect(await gen.generateQuestions({ ...spec, exclude: ['d'] })).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+});
